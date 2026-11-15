@@ -1,0 +1,447 @@
+ECC Memory Verification – Artix Linux
+
+Status: ECC CONFIRMED WORKING
+
+Last verified: November 15, 2026
+
+1. Hardware configuration
+Component	Model / Information
+CPU	AMD Ryzen 5 5500F
+CPU family	AMD Family 25, Model 33
+Motherboard	ASRock B550 PG Riptide
+BIOS	AMI P3.90
+BIOS date	2025-09-30
+RAM	32 GB DDR4 ECC UDIMM
+Memory configuration	2 × 16 GB
+Memory speed	2666 MT/s
+RAM type	Unbuffered ECC (UDIMM)
+Operating system	Artix Linux (runit)
+Kernel	7.2.15-artix1-1
+EDAC driver	amd64_edac
+Memory controller	AMD F19h_M21h
+2. Confirming ECC-capable memory
+
+Command:
+
+bash
+sudo dmidecode -t memory
+
+
+Important output:
+
+text
+Error Correction Type: Multi-bit ECC
+
+
+For both installed memory modules:
+
+text
+Total Width: 72 bits
+Data Width: 64 bits
+
+
+This is important:
+
+64 bits = normal memory data.
+8 additional bits = ECC check bits.
+72 bits total = ECC-capable memory interface.
+
+Both modules are DDR4 unbuffered ECC UDIMMs.
+
+3. Confirming the RAM SPD information
+
+First, load the necessary kernel modules:
+
+bash
+sudo modprobe i2c-dev
+sudo modprobe ee1004
+
+
+Check available I2C devices:
+
+bash
+sudo i2cdetect -l
+
+
+We found the SMBus adapter:
+
+text
+i2c-15 smbus SMBus PIIX4 adapter port 0 at 0b00
+
+
+Check the SPD driver:
+
+bash
+ls -la /sys/bus/i2c/drivers/ee1004/
+
+
+Detected devices:
+
+text
+15-0052
+15-0053
+
+
+Both devices have an EEPROM interface:
+
+text
+/sys/bus/i2c/devices/15-0052/eeprom
+/sys/bus/i2c/devices/15-0053/eeprom
+
+
+Decode the SPD information:
+
+bash
+sudo decode-dimms
+
+
+Important results for both modules:
+
+text
+Fundamental Memory type: DDR4 SDRAM
+Module Type: UDIMM
+Size: 16384 MB
+Ranks: 2
+Primary Bus Width: 64 bits
+Bus Width Extension: 8 bits
+
+
+The important ECC indicator is:
+
+text
+Primary Bus Width: 64 bits
+Bus Width Extension: 8 bits
+
+
+This confirms that both modules have the additional 8-bit ECC extension.
+
+Both SPD EEPROM checksums also passed:
+
+text
+EEPROM CRC of bytes 0-125: OK
+EEPROM CRC of bytes 128-253: OK
+
+4. Confirming Linux EDAC support
+
+Check the kernel configuration:
+
+bash
+zgrep -E 'CONFIG_EDAC_DEBUG|CONFIG_EDAC_AMD64' /proc/config.gz
+
+
+Output:
+
+text
+# CONFIG_EDAC_DEBUG is not set
+CONFIG_EDAC_AMD64=m
+
+
+This means:
+
+AMD EDAC support is compiled as a kernel module.
+EDAC debug injection support is disabled.
+
+Check loaded modules:
+
+bash
+lsmod | grep -E 'amd64_edac|edac'
+
+5. Confirming the AMD memory controller was detected
+
+Command:
+
+bash
+sudo dmesg | grep -iE 'EDAC|ECC|RAS|memory controller'
+
+
+Important output:
+
+text
+EDAC MC: Ver: 3.0.0
+RAS: Correctable Errors collector initialized.
+
+EDAC MC0: Giving out device to module amd64_edac
+controller F19h_M21h: DEV 0000:00:18.3 (INTERRUPT)
+
+EDAC amd64: F19h_M21h detected (node 0).
+
+
+The kernel successfully detected the AMD memory controller and initialized the EDAC driver.
+
+Memory controller chip-select information:
+
+text
+EDAC MC: UMC0 chip selects:
+MC: 0: 0MB 1: 0MB
+MC: 2: 8192MB 3: 8192MB
+
+EDAC MC: UMC1 chip selects:
+MC: 0: 0MB 1: 0MB
+MC: 2: 8192MB 3: 8192MB
+
+
+This accounts for the 32 GB installed memory.
+
+6. Confirming ECC mode is enabled
+
+Inspect the EDAC sysfs interface:
+
+bash
+ls -R /sys/devices/system/edac/mc/
+
+
+Four ranks were exposed:
+
+text
+rank4
+rank5
+rank6
+rank7
+
+
+Check their ECC modes:
+
+bash
+for f in /sys/devices/system/edac/mc/mc0/rank*/dimm_edac_mode; do
+    echo "$f: $(cat "$f")"
+done
+
+
+Output:
+
+text
+rank4/dimm_edac_mode: SECDED
+rank5/dimm_edac_mode: SECDED
+rank6/dimm_edac_mode: SECDED
+rank7/dimm_edac_mode: SECDED
+
+
+SECDED means Single Error Correction, Double Error Detection.
+
+This is the standard ECC protection mode:
+
+Single-bit errors can be corrected.
+Double-bit errors can be detected.
+
+All four exposed memory ranks report SECDED.
+
+This is one of the strongest indications that the memory controller is operating in ECC mode.
+
+7. Checking ECC error counters
+
+Main EDAC counters:
+
+bash
+cat /sys/devices/system/edac/mc/mc0/ce_count
+cat /sys/devices/system/edac/mc/mc0/ue_count
+
+
+Where:
+
+ce_count = Correctable Errors.
+ue_count = Uncorrectable Errors.
+
+Other counters:
+
+bash
+cat /sys/devices/system/edac/mc/mc0/ce_noinfo_count
+cat /sys/devices/system/edac/mc/mc0/ue_noinfo_count
+
+
+These track errors without specific location information.
+
+Initially, all counters were zero.
+
+8. THE DEFINITIVE CONFIRMATION: A REAL CORRECTED ECC ERROR
+
+After running the system, the correctable error counter changed:
+
+text
+ce_count: 1
+ue_count: 0
+
+
+We then inspected the kernel messages:
+
+bash
+sudo dmesg | grep -iE 'EDAC|corrected|CE|ECC|memory error' | tail -40
+
+
+The important output was:
+
+text
+[Hardware Error]: Machine check events logged
+
+[Hardware Error]: Corrected error, no action required.
+
+[Hardware Error]: CPU:0 (19:21:2)
+MC17_STATUS[-|CE|MiscV|AddrV|-|-|SyndV|CECC|-|-|Scrub]:
+0x9c2041000000011b
+
+EDAC MC0: 1 CE on mc#0csrow#3channel#0
+(csrow:3 channel:0 page:0x1c1d63 offset:0x600
+grain:64 syndrome:0x80)
+
+
+This is the most important evidence.
+
+The AMD machine-check architecture reported a corrected hardware error.
+
+The EDAC driver independently recorded the correctable error.
+
+The error was classified as CE (Correctable Error).
+
+We also checked the individual rank counters:
+
+bash
+for f in /sys/devices/system/edac/mc/mc0/rank*/dimm_ce_count; do
+    echo "$f: $(cat "$f")"
+done
+
+
+Output:
+
+text
+rank4: 0
+rank5: 0
+rank6: 1
+rank7: 0
+
+
+The corrected error was attributed to rank6.
+
+This demonstrates that:
+
+The AMD memory controller is reporting ECC-related hardware errors.
+The Linux AMD EDAC driver receives the error.
+The error is classified as correctable.
+The EDAC counters are updated.
+The system continues operating without an uncorrectable error.
+
+ECC IS OPERATIONAL.
+
+9. Why BIOS does not show ECC options
+
+The absence of an ECC status page or ECC configuration option in BIOS does not necessarily mean ECC is disabled.
+
+On this platform, ECC configuration and reporting can be handled automatically by the AMD memory controller and motherboard firmware.
+
+Linux provides a more useful way to verify its operation through:
+
+AMD EDAC driver.
+AMD machine-check architecture (MCA).
+EDAC sysfs counters.
+SECDED rank reporting.
+10. Why we could not perform manual error injection
+
+We investigated manual ECC testing.
+
+First:
+
+bash
+find /sys/devices/system/edac/mc/mc0 -maxdepth 2 -iname '*inject*'
+
+
+No injection interfaces were found.
+
+Then:
+
+bash
+zgrep -E 'CONFIG_EDAC_DEBUG|CONFIG_EDAC_AMD64' /proc/config.gz
+
+
+Result:
+
+text
+# CONFIG_EDAC_DEBUG is not set
+CONFIG_EDAC_AMD64=m
+
+
+EDAC debug injection is disabled in this kernel.
+
+We also checked the AMD APEI EINJ interface:
+
+bash
+sudo mount -t debugfs none /sys/kernel/debug
+sudo ls -la /sys/kernel/debug/apei/einj/
+
+
+Result:
+
+text
+No such file or directory
+
+
+Therefore, software error injection was not available through these interfaces.
+
+This does not affect normal ECC operation.
+
+We did not need artificial error injection because a real corrected ECC error was already recorded.
+
+11. Useful commands for future monitoring
+Check overall ECC counters
+bash
+watch -n 2 '
+echo "=== ECC Controller ==="
+for f in ce_count ue_count ce_noinfo_count ue_noinfo_count; do
+    printf "%s: " "$f"
+    cat /sys/devices/system/edac/mc/mc0/$f
+done
+
+echo
+echo "=== ECC Modes ==="
+for f in /sys/devices/system/edac/mc/mc0/rank*/dimm_edac_mode; do
+    echo "$(basename "$(dirname "$f")"): $(cat "$f")"
+done
+'
+
+Check errors per rank
+bash
+for f in /sys/devices/system/edac/mc/mc0/rank*/dimm_ce_count; do
+    echo "$f: $(cat "$f")"
+done
+
+Check kernel ECC messages
+bash
+sudo dmesg | grep -iE 'EDAC|MCA|ECC|Hardware Error'
+
+Check AMD machine-check errors
+bash
+sudo dmesg | grep -iE 'MC[0-9]+_STATUS|Corrected error|Uncorrected error'
+
+Check SPD information
+bash
+sudo decode-dimms
+
+12. Final verification summary
+Verification	Result
+ECC-capable memory detected	PASS
+72-bit memory bus reported	PASS
+SPD 8-bit extension detected	PASS
+Both DIMM SPD EEPROMs readable	PASS
+SPD CRC checks	PASS
+AMD EDAC driver initialized	PASS
+AMD memory controller detected	PASS
+All four ranks report SECDED	PASS
+Correctable ECC error recorded	PASS
+EDAC CE counter incremented	PASS
+Rank-specific CE counter incremented	PASS
+Uncorrectable errors reported	0
+FINAL CONCLUSION
+
+My AMD Ryzen 5 5500F + ASRock B550 PG Riptide + 32 GB DDR4 ECC UDIMM configuration is operating with ECC protection.
+
+The strongest proof is not merely that the RAM supports ECC or that the BIOS reports Multi-bit ECC.
+
+The strongest proof is that Linux received an actual corrected hardware error from the AMD memory controller:
+
+text
+[Hardware Error]: Corrected error, no action required.
+EDAC MC0: 1 CE on mc#0csrow#3channel#0
+
+
+The EDAC counter incremented, and rank6 recorded the error.
+
+This confirms that the ECC reporting and correction path is operational.
+
+No further manual error injection is necessary to establish that ECC is functioning.
