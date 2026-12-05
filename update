@@ -1,0 +1,253 @@
+Disposable Email API — Production Benchmarking Progress Report
+
+Report Date: December 5, 2026
+Project: Disposable Email API
+Production URL: https://disposable-email-api.bleachchyxo.workers.dev
+Repository: https://github.com/bleachchyxo/disposable-email-api
+
+1. Overview
+
+Following the implementation audit, test-first development, lowercase normalization improvements, and false-positive checks, production benchmarking was started against the deployed Cloudflare Worker.
+
+The purpose is to establish a real production performance baseline and compare it with the previous local Wrangler benchmarks.
+
+No additional deployment was required because the application was already running in production.
+
+2. Production Health Verification
+
+The production health endpoint was tested:
+
+GET /health
+
+Result:
+
+HTTP 200
+Correct JSON response
+Cloudflare server confirmed
+Production endpoint operational
+
+Expected response:
+
+json
+{
+  "status": "ok"
+}
+
+
+Status: PASSED.
+
+3. Production API Benchmarking
+
+Two categories were tested using sequential curl requests.
+
+Test configuration:
+
+10 disposable email requests.
+10 legitimate email requests.
+Approximately one-second pauses between requests.
+Production Cloudflare Workers endpoint.
+No intentional concurrency.
+
+Endpoint:
+
+POST /v1/check
+
+3.1 Disposable Email Results
+
+Test address:
+
+test@mailinator.com
+
+Expected result:
+
+disposable: true
+
+Results:
+
+Metric	Result
+Requests	10
+HTTP 200	10
+Failed HTTP requests	0
+Average latency	161.98 ms
+p50	162.24 ms
+p95	174.85 ms
+p99	174.85 ms
+Minimum	143.81 ms
+Maximum	181.02 ms
+
+Status: PASSED.
+
+3.2 Legitimate Email Results
+
+Test address:
+
+test@gmail.com
+
+Expected result:
+
+disposable: false
+
+Results:
+
+Metric	Result
+Requests	10
+HTTP 200	10
+Failed HTTP requests	0
+Average latency	163.52 ms
+p50	166.45 ms
+p95	174.57 ms
+p99	174.57 ms
+Minimum	150.43 ms
+Maximum	174.57 ms
+
+Status: PASSED.
+
+3.3 Performance Comparison
+Measurement	Disposable	Legitimate
+Average	161.98 ms	163.52 ms
+p50	162.24 ms	166.45 ms
+p95	174.85 ms	174.57 ms
+HTTP 200	10/10	10/10
+
+The two categories demonstrated similar response latency.
+
+There was no obvious performance difference between disposable and legitimate domain checks in this small sequential test.
+
+4. Comparison With Previous Local Benchmarks
+
+The earlier local concurrent benchmark produced:
+
+Category	Local throughput
+Disposable email	592 requests/second
+Legitimate email	603 requests/second
+
+The production curl measurements are approximately 162–164 ms per request.
+
+These measurements are not directly comparable because:
+
+Local testing used Wrangler.
+Production testing includes network communication and Cloudflare routing.
+The production test was sequential.
+The local test used concurrency.
+
+Production Worker CPU execution time has not yet been independently measured.
+
+5. Production Response Header Inspection
+
+The checking endpoint was inspected using curl with response headers enabled.
+
+Command:
+
+bash
+curl -sS -D - -o /dev/null \
+  -X POST \
+  https://disposable-email-api.bleachchyxo.workers.dev/v1/check \
+  -H "Content-Type: application/json" \
+  -d '{"email":"test@mailinator.com"}'
+
+
+Observed results:
+
+HTTP 200
+Cloudflare server confirmed
+JSON content type
+Response content length: 45 bytes
+Cloudflare Ray ID returned
+CORS headers present
+
+The response headers did not expose Worker CPU execution time.
+
+Therefore, curl's total response time must not be interpreted as Worker CPU time.
+
+6. Cloudflare Metrics Investigation
+
+The next investigation is through the Cloudflare Workers dashboard.
+
+Worker:
+
+disposable-email-api
+
+Dashboard location:
+
+Workers & Pages → disposable-email-api → Metrics
+
+Metrics to inspect:
+
+Metric	Purpose
+Requests	Measure production request volume
+Errors	Identify failed requests
+CPU time	Measure Worker computation
+Duration	Understand Worker execution duration
+Status codes	Inspect HTTP response distribution
+
+A screenshot of this dashboard will provide additional evidence about production execution behavior.
+
+How the Dashboard Screenshot Helps
+
+The screenshot will help:
+
+Establish actual production CPU usage.
+Distinguish Worker execution time from network latency.
+Identify unexpected errors.
+Understand production request volume.
+Determine whether the application is performing efficiently.
+Establish a baseline for future optimization.
+
+The screenshot is evidence for analysis, not a benchmark by itself. The displayed time range, request volume, and aggregation period must also be considered.
+
+7. Current Benchmarking Status
+Component	Status
+Production health check	Completed
+Disposable email test	Completed
+Legitimate email test	Completed
+Sequential production latency	Completed
+HTTP response verification	Completed
+Local versus production comparison	Initial comparison completed
+Cloudflare CPU metrics	Pending
+Cloudflare duration analysis	Pending
+Production concurrency testing	Pending
+Production rate-limit verification	Pending
+8. Current Findings
+
+The production API is responding successfully.
+
+All 20 benchmark requests returned HTTP 200.
+
+Disposable and legitimate email checks demonstrated similar latency, with averages of approximately 162 ms and 164 ms respectively.
+
+There is currently no evidence from these tests of a major performance difference between the two checking categories.
+
+However, the available measurements do not establish actual Worker CPU execution time or maximum production throughput.
+
+The previously configured Cloudflare rate limit of 60 requests per 60 seconds also remains unverified in production.
+
+9. Next Investigation
+
+The immediate next step is to inspect Cloudflare Worker Metrics and record:
+
+CPU time.
+Duration.
+Request volume.
+Error count.
+HTTP status distribution.
+
+After collecting those metrics, production performance can be evaluated more accurately.
+
+Further concurrency and rate-limit testing should be conducted in a controlled manner.
+
+Final Summary
+
+The Disposable Email API has passed its initial production benchmarking tests.
+
+Twenty sequential production requests were completed successfully:
+
+10 disposable email checks.
+10 legitimate email checks.
+20 HTTP 200 responses.
+Approximately 162–164 ms average response latency.
+
+The production API is operational and responding consistently.
+
+The next phase is to investigate Cloudflare execution metrics to distinguish application execution performance from network latency and establish a more complete production performance baseline.
+
+Overall status: Initial production benchmarking completed. Cloudflare execution analysis pending.
