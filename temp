@@ -1,49 +1,115 @@
-gmail.com
-googlemail.com
-outlook.com
-hotmail.com
-live.com
-msn.com
-yahoo.com
-ymail.com
-icloud.com
-me.com
-aol.com
-proton.me
-protonmail.com
-pm.me
-tutanota.com
-tuta.com
-fastmail.com
-zoho.com
-gmx.com
-gmx.net
-mail.com
-yandex.com
-mail.ru
-qq.com
-163.com
-web.de
-t-online.de
-orange.fr
-free.fr
-libero.it
-comcast.net
-verizon.net
-att.net
-btinternet.com
-sky.com
-hey.com
-posteo.de
-mailbox.org
-google.com
-microsoft.com
-apple.com
-amazon.com
-github.com
-stanford.edu
-mit.edu
-ox.ac.uk
-privaterelay.appleid.com
-relay.firefox.com
-duck.com
+import domainList from "../data/domains.txt";
+import { checkDisposable } from "./checker";
+
+interface Env {
+  API_RATE_LIMITER: { limit(options: { key: string }): Promise<{ success: boolean }> };
+}
+
+const MAX_BODY_SIZE = 4096;
+
+const domains = new Set(
+  domainList.split(/\r?\n/).map(d => d.trim().toLowerCase()).filter(Boolean)
+);
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type"
+};
+
+const json = (data: object, status = 200) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders }
+  });
+
+type BodyResult = { body: unknown } | { status: 400 | 413; error: string };
+const fail = (status: 400 | 413, error: string): BodyResult => ({ status, error });
+
+async function readJson(request: Request): Promise<BodyResult> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null) {
+    const length = Number(declared);
+    if (!Number.isSafeInteger(length) || length < 0) return fail(400, "Invalid Content-Length");
+    if (length > MAX_BODY_SIZE) return fail(413, "Request body too large");
+  }
+
+  if (!request.body) return fail(400, "Invalid JSON body");
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_SIZE) {
+        await reader.cancel();
+        return fail(413, "Request body too large");
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return fail(400, "Unable to read request body");
+  }
+
+  try {
+    const buffer = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      buffer.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { body: JSON.parse(new TextDecoder().decode(buffer)) };
+  } catch {
+    return fail(400, "Invalid JSON body");
+  }
+}
+
+async function handleCheck(request: Request, env: Env): Promise<Response> {
+  const ip = request.headers.get("CF-Connecting-IP");
+  if (!ip) return json({ error: "Unable to identify client" }, 503);
+  console.log("RATE_LIMIT_KEY:", ip); // temporary: remove before launch
+
+  const { success } = await env.API_RATE_LIMITER.limit({ key: ip });
+  console.log("RATE_LIMIT_DECISION:", success ? "ALLOW" : "BLOCK"); // temporary
+  if (!success) return json({ error: "Too many requests. Please try again later." }, 429);
+
+  const parsed = await readJson(request);
+  if ("error" in parsed) return json({ error: parsed.error }, parsed.status);
+
+  const { body } = parsed;
+  if (typeof body !== "object" || body === null || Array.isArray(body))
+    return json({ error: "Request body must be a JSON object" }, 400);
+
+  const data = body as Record<string, unknown>;
+  const hasEmail = "email" in data;
+  const hasDomain = "domain" in data;
+  if (hasEmail === hasDomain)
+    return json({ error: "Provide exactly one of email or domain" }, 400);
+
+  const input = hasEmail ? data.email : data.domain;
+  if (typeof input !== "string")
+    return json({ error: "Email or domain must be a string" }, 400);
+
+  const result = checkDisposable(input, domains);
+  if (!result.valid) return json({ error: "Invalid email or domain" }, 400);
+
+  return json({ disposable: result.disposable, domain: result.domain });
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const { pathname } = new URL(request.url);
+    const { method } = request;
+    const notAllowed = () => json({ error: "Method not allowed" }, 405);
+
+    if (method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
+    if (pathname === "/health") return method === "GET" ? json({ status: "ok" }) : notAllowed();
+    if (pathname === "/v1/check") return method === "POST" ? handleCheck(request, env) : notAllowed();
+
+    return json({ error: "Not found" }, 404);
+  }
+};
