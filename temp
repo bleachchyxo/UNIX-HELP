@@ -1,76 +1,161 @@
-openapi: 3.0.3
-info:
-  title: Disposable Email Check API
-  version: 1.0.0
-  description: >-
-    Checks whether an email address or domain belongs to a known disposable
-    email provider. Subdomains of listed providers match too. A result of
-    false does not prove that an address exists.
-paths:
-  /v1/check:
-    post:
-      operationId: checkDisposableEmail
-      summary: Check an email address or domain
-      description: Send exactly one of email or domain. Only the domain is checked.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                email:
-                  type: string
-                  description: Email address to check.
-                  example: test@mailinator.com
-                domain:
-                  type: string
-                  description: Domain to check.
-                  example: mailinator.com
-              oneOf:
-                - required: [email]
-                - required: [domain]
-            examples:
-              email:
-                summary: Check an email address
-                value:
-                  email: test@mailinator.com
-              domain:
-                summary: Check a domain
-                value:
-                  domain: mailinator.com
-      responses:
-        "200":
-          description: The check completed.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [disposable, domain]
-                properties:
-                  disposable:
-                    type: boolean
-                    description: True if the domain or a parent domain is a known disposable provider.
-                  domain:
-                    type: string
-                    description: The normalized domain that was checked.
-              example:
-                disposable: true
-                domain: mailinator.com
-        "400":
-          description: Invalid input, both fields supplied, or malformed JSON.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-              example:
-                error: Invalid email or domain
-        "413":
-          description: Request body is larger than 4 KB.
-        "429":
-          description: Too many requests. Retry later.
-        "503":
-          description: Service unavailable.
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disposable email checker</title>
+<meta name="description" content="Paste an email address or domain to see whether it belongs to a disposable email service.">
+<style>
+:root {
+  --paper: #f3f5f7; --ink: #14202b; --muted: #5b6874; --rule: #cdd5dc; --field: #ffffff;
+  --action: #1f4e9c; --action-ink: #ffffff;
+  --flag: #b4400f; --flag-bg: #fbece3; --clear: #1b6b43; --clear-bg: #e4f3ea; --note-bg: #e8ecf0;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #10161c; --ink: #e8edf1; --muted: #93a0ab; --rule: #2b3640; --field: #17202a;
+    --action: #7aa5ee; --action-ink: #0c1626;
+    --flag: #f2a27a; --flag-bg: #2e1a10; --clear: #82cfa3; --clear-bg: #12261b; --note-bg: #1c252e;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  min-height: 100vh; padding: 3rem 1.25rem;
+  background: var(--paper); color: var(--ink);
+  font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 34rem; margin: 0 auto; }
+h1 { margin: 0 0 .5rem; font: 600 clamp(1.9rem, 6vw, 2.6rem)/1.1 ui-serif, Georgia, "Times New Roman", serif; letter-spacing: -.01em; }
+h2 { margin: 0 0 .75rem; font: 600 1.5rem/1.2 ui-serif, Georgia, "Times New Roman", serif; }
+.lead { margin: 0 0 2rem; color: var(--muted); }
+section .lead { margin-bottom: 1rem; }
+label { display: block; margin-bottom: .4rem; font-weight: 600; }
+.row { display: flex; gap: .5rem; }
+input {
+  flex: 1; min-width: 0; padding: .8rem .9rem;
+  border: 1px solid var(--rule); border-radius: 6px;
+  background: var(--field); color: var(--ink); font: inherit;
+}
+button, .btn {
+  display: inline-block; padding: .8rem 1.25rem; border: 0; border-radius: 6px;
+  background: var(--action); color: var(--action-ink);
+  font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+}
+button:disabled { opacity: .6; cursor: progress; }
+input:focus-visible, button:focus-visible, a:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
+#out { margin-top: 1.5rem; }
+.result { padding: 1.1rem 1.25rem; border-radius: 6px; border-left: 5px solid; }
+.result strong { display: block; margin-bottom: .2rem; font: 600 1.5rem/1.2 ui-serif, Georgia, serif; }
+code { font: .9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+pre { margin: 0 0 1.25rem; padding: .9rem 1rem; overflow-x: auto; border-radius: 6px; background: var(--note-bg); font: .85rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.flag { background: var(--flag-bg); border-color: var(--flag); color: var(--flag); }
+.clear { background: var(--clear-bg); border-color: var(--clear); color: var(--clear); }
+.note { background: var(--note-bg); border-color: var(--muted); color: var(--ink); }
+.result span { color: var(--ink); }
+small, .hint { display: block; color: var(--muted); }
+small { margin-top: 2.5rem; }
+.hint { margin-top: .75rem; font-size: .9rem; }
+section { margin-top: 3.5rem; }
+@media (max-width: 30rem) { .row { flex-direction: column; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Disposable email checker</h1>
+  <p class="lead">Paste an email address or a domain to see if it comes from a throwaway email service.</p>
+
+  <form id="form" novalidate>
+    <label for="value">Email address or domain</label>
+    <div class="row">
+      <input id="value" name="value" type="text" inputmode="email" autocomplete="off"
+             autocapitalize="off" spellcheck="false" placeholder="name@example.com">
+      <button id="go" type="submit">Check</button>
+    </div>
+  </form>
+
+  <div id="out" role="status" aria-live="polite" hidden></div>
+
+  <small>Only the domain is used for the check. Results come from public blocklists and can occasionally be wrong. A clean result doesn’t prove an address exists.</small>
+
+  <section>
+    <h2>Use it in your app</h2>
+    <p class="lead">The same check is available as a REST API on API.market, with a free plan to try it and pay-as-you-go pricing after that. Send exactly one of <code>email</code> or <code>domain</code> as JSON and you get this back:</p>
+    <pre>{ "disposable": true, "domain": "mailinator.com" }</pre>
+    <a class="btn" href="https://api.market/store/bleachchyxo/disposable-email-check">Get API access on API.market</a>
+    <p class="hint">The checker above is a rate-limited demo.</p>
+  </section>
+</main>
+
+<script>
+const API_URL = "https://disposable-email-api.bleachchyxo.workers.dev/v1/public/check";
+
+const form = document.getElementById("form");
+const input = document.getElementById("value");
+const button = document.getElementById("go");
+const out = document.getElementById("out");
+
+function show(kind, title, detail) {
+  const heading = document.createElement("strong");
+  const body = document.createElement("span");
+  heading.textContent = title;
+  if (typeof detail === "string") body.textContent = detail;
+  else body.append(...detail);
+  out.replaceChildren(heading, body);
+  out.className = "result " + kind;
+  out.hidden = false;
+}
+
+function domainText(domain, rest) {
+  const code = document.createElement("code");
+  code.textContent = domain;
+  return [code, " " + rest];
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const value = input.value.trim();
+  if (!value) return show("note", "Nothing to check", "Enter an email address or a domain.");
+
+  button.disabled = true;
+  button.textContent = "Checking…";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const res = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(value.includes("@") ? { email: value } : { domain: value }),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({}));
+
+    if (res.ok && typeof data.disposable === "boolean" && typeof data.domain === "string") {
+      if (data.disposable) {
+        show("flag", "Disposable", domainText(data.domain, "is on our list of disposable email domains."));
+      } else {
+        show("clear", "Not flagged", domainText(data.domain, "isn’t on our list of disposable email domains."));
+      }
+    } else if (res.ok) {
+      show("note", "Unexpected response", "The service returned an invalid response. Try again later.");
+    } else if (res.status === 400) {
+      show("note", "Invalid input", "That isn’t a valid email address or domain. Try something like name@example.com.");
+    } else if (res.status === 429) {
+      show("note", "Too many checks", "You’ve made a lot of requests. Wait a minute and try again.");
+    } else {
+      show("note", "Service error", "Something went wrong on our side. Try again in a moment.");
+    }
+  } catch (err) {
+    if (err.name === "AbortError") show("note", "Timed out", "The check took too long. Try again.");
+    else show("note", "Connection problem", "Couldn’t reach the service. Check your connection and try again.");
+  } finally {
+    clearTimeout(timer);
+    button.disabled = false;
+    button.textContent = "Check";
+  }
+});
+</script>
+</body>
+</html>
