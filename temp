@@ -2,119 +2,75 @@ openapi: 3.0.3
 info:
   title: Disposable Email Check API
   version: 1.0.0
-  description: |
+  description: >-
     Checks whether an email address or domain belongs to a known disposable
-    (throwaway) email provider.
-
-    - Send exactly one of `email` or `domain`. Only the domain is used.
-    - Subdomains of a listed provider match too (for example `a.mailinator.com`).
-    - Results come from public blocklists and can occasionally be wrong.
-    - A result of `false` does not prove that an address exists or is legitimate.
-    - If a request fails, we suggest letting the signup through rather than
-      blocking a real user.
-servers:
-  - url: https://disposable-email-api.bleachchyxo.workers.dev
+    email provider. Subdomains of listed providers match too. A result of
+    false does not prove that an address exists.
 paths:
   /v1/check:
     post:
       operationId: checkDisposableEmail
       summary: Check an email address or domain
-      description: |
-        Returns whether the domain is on the disposable-email list. Input is
-        trimmed, lowercased, and a trailing DNS dot is ignored.
+      description: Send exactly one of email or domain. Only the domain is checked.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CheckRequest'
+              type: object
+              properties:
+                email:
+                  type: string
+                  description: Email address to check.
+                  example: test@mailinator.com
+                domain:
+                  type: string
+                  description: Domain to check.
+                  example: mailinator.com
+              oneOf:
+                - required: [email]
+                - required: [domain]
             examples:
+              email:
+                summary: Check an email address
+                value:
+                  email: test@mailinator.com
               domain:
                 summary: Check a domain
                 value:
                   domain: mailinator.com
-              email:
-                summary: Check an email address
-                value:
-                  email: user@example.com
       responses:
-        '200':
+        "200":
           description: The check completed.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CheckResponse'
-              examples:
-                disposable:
-                  value:
-                    disposable: true
-                    domain: mailinator.com
-                notDisposable:
-                  value:
-                    disposable: false
-                    domain: gmail.com
-        '400':
-          description: Missing or invalid input, both fields supplied, or malformed JSON.
+                type: object
+                required: [disposable, domain]
+                properties:
+                  disposable:
+                    type: boolean
+                    description: True if the domain or a parent domain is a known disposable provider.
+                  domain:
+                    type: string
+                    description: The normalized domain that was checked.
+              example:
+                disposable: true
+                domain: mailinator.com
+        "400":
+          description: Invalid input, both fields supplied, or malformed JSON.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                type: object
+                properties:
+                  error:
+                    type: string
               example:
                 error: Invalid email or domain
-        '413':
-          description: The request body is larger than 4096 bytes.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-              example:
-                error: Request body too large
-        '429':
+        "413":
+          description: Request body is larger than 4 KB.
+        "429":
           description: Too many requests. Retry later.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-              example:
-                error: Too many requests. Please try again later.
-        '503':
-          description: The client could not be identified. Rare; retry the request.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-              example:
-                error: Unable to identify client
-components:
-  schemas:
-    CheckRequest:
-      type: object
-      description: Provide exactly one of `email` or `domain`.
-      properties:
-        email:
-          type: string
-          description: An email address. Only its domain is checked.
-          example: user@example.com
-        domain:
-          type: string
-          description: A domain name.
-          example: mailinator.com
-      oneOf:
-        - required: [email]
-        - required: [domain]
-    CheckResponse:
-      type: object
-      required: [disposable, domain]
-      properties:
-        disposable:
-          type: boolean
-          description: True if the domain, or a parent domain, is a known disposable provider.
-        domain:
-          type: string
-          description: The normalized domain that was checked.
-    Error:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: string
+        "503":
+          description: Service unavailable.
