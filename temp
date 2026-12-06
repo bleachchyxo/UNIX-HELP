@@ -1,115 +1,295 @@
-import domainList from "../data/domains.txt";
-import { checkDisposable } from "./checker";
-
-interface Env {
-  API_RATE_LIMITER: { limit(options: { key: string }): Promise<{ success: boolean }> };
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disposable email checker</title>
+<meta name="description" content="Paste an email address or domain to see whether it belongs to a disposable email service.">
+<style>
+:root {
+  --paper: #f3f5f7;
+  --ink: #14202b;
+  --muted: #5b6874;
+  --rule: #cdd5dc;
+  --field: #ffffff;
+  --action: #1f4e9c;
+  --action-ink: #ffffff;
+  --flag: #b4400f;
+  --flag-bg: #fbece3;
+  --clear: #1b6b43;
+  --clear-bg: #e4f3ea;
+  --note-bg: #e8ecf0;
+  color-scheme: light dark;
 }
-
-const MAX_BODY_SIZE = 4096;
-
-const domains = new Set(
-  domainList.split(/\r?\n/).map(d => d.trim().toLowerCase()).filter(Boolean)
-);
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type"
-};
-
-const json = (data: object, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders }
-  });
-
-type BodyResult = { body: unknown } | { status: 400 | 413; error: string };
-const fail = (status: 400 | 413, error: string): BodyResult => ({ status, error });
-
-async function readJson(request: Request): Promise<BodyResult> {
-  const declared = request.headers.get("content-length");
-  if (declared !== null) {
-    const length = Number(declared);
-    if (!Number.isSafeInteger(length) || length < 0) return fail(400, "Invalid Content-Length");
-    if (length > MAX_BODY_SIZE) return fail(413, "Request body too large");
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #10161c;
+    --ink: #e8edf1;
+    --muted: #93a0ab;
+    --rule: #2b3640;
+    --field: #17202a;
+    --action: #7aa5ee;
+    --action-ink: #0c1626;
+    --flag: #f2a27a;
+    --flag-bg: #2e1a10;
+    --clear: #82cfa3;
+    --clear-bg: #12261b;
+    --note-bg: #1c252e;
   }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  min-height: 100vh;
+  padding: 3rem 1.25rem;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 34rem; margin: 0 auto; }
+h1 {
+  margin: 0 0 .5rem;
+  font: 600 clamp(1.9rem, 6vw, 2.6rem)/1.1 ui-serif, Georgia, "Times New Roman", serif;
+  letter-spacing: -.01em;
+}
+.lead { margin: 0 0 2rem; color: var(--muted); }
+label { display: block; margin-bottom: .4rem; font-weight: 600; }
+.row { display: flex; gap: .5rem; }
+input, select {
+  flex: 1; min-width: 0;
+  padding: .8rem .9rem;
+  border: 1px solid var(--rule); border-radius: 6px;
+  background: var(--field); color: var(--ink);
+  font: inherit;
+}
+button {
+  padding: .8rem 1.25rem;
+  border: 0; border-radius: 6px;
+  background: var(--action); color: var(--action-ink);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+button:disabled { opacity: .6; cursor: progress; }
+input:focus-visible, button:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
+#out { margin-top: 1.5rem; }
+.result { padding: 1.1rem 1.25rem; border-radius: 6px; border-left: 5px solid; }
+.result strong { display: block; margin-bottom: .2rem; font: 600 1.5rem/1.2 ui-serif, Georgia, serif; }
+.result code { font: .95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.flag { background: var(--flag-bg); border-color: var(--flag); color: var(--flag); }
+.clear { background: var(--clear-bg); border-color: var(--clear); color: var(--clear); }
+.note { background: var(--note-bg); border-color: var(--muted); color: var(--ink); }
+.result span { color: var(--ink); }
+small { display: block; margin-top: 2.5rem; color: var(--muted); }
+input:focus-visible, select:focus-visible, a:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
+a { color: var(--action); }
+nav { display: flex; gap: 1.25rem; margin-top: 1rem; font-weight: 600; }
+section { margin-top: 3.5rem; }
+h2 { margin: 0 0 .75rem; font: 600 1.5rem/1.2 ui-serif, Georgia, "Times New Roman", serif; }
+h3 { margin: 1.5rem 0 .4rem; color: var(--muted); font-size: .8rem; letter-spacing: .07em; text-transform: uppercase; }
+pre { margin: 0; padding: .9rem 1rem; overflow-x: auto; border-radius: 6px; background: var(--note-bg); font: .85rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+section code { font: .9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+section ul { margin: 0; padding-left: 1.2rem; }
+.stack { display: grid; gap: .75rem; }
+.msg { margin: .75rem 0 0; font-weight: 600; }
+.msg.ok { color: var(--clear); }
+.msg.bad { color: var(--flag); }
+.hint { margin: .6rem 0 0; color: var(--muted); font-size: .9rem; }
+@media (max-width: 30rem) { .row { flex-direction: column; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Disposable email checker</h1>
+  <p class="lead">Paste an email address or a domain to see if it comes from a throwaway email service.</p>
 
-  if (!request.body) return fail(400, "Invalid JSON body");
+  <form id="form" novalidate>
+    <label for="value">Email address or domain</label>
+    <div class="row">
+      <input id="value" name="value" type="text" inputmode="email" autocomplete="off"
+             autocapitalize="off" spellcheck="false" placeholder="name@example.com">
+      <button id="go" type="submit">Check</button>
+    </div>
+  </form>
 
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  <div id="out" role="status" aria-live="polite" hidden></div>
 
+  <small>Only the domain is used for the check. Results come from public blocklists and can occasionally be wrong. A clean result doesn’t prove an address exists.</small>
+  <nav><a href="#docs">API docs</a><a href="#access">Early access</a></nav>
+
+  <section id="docs">
+    <h2>API docs</h2>
+    <p class="lead">One endpoint. Send exactly one of <code>email</code> or <code>domain</code> as JSON. Subdomains of listed providers match too. If you can, send just the domain so full addresses never leave your server.</p>
+
+    <h3>curl</h3>
+    <pre>curl -X POST https://disposable-email-api.bleachchyxo.workers.dev/v1/check \
+  -H "Content-Type: application/json" \
+  -d '{"domain":"mailinator.com"}'</pre>
+
+    <h3>JavaScript</h3>
+    <pre>async function isDisposable(email) {
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_BODY_SIZE) {
-        await reader.cancel();
-        return fail(413, "Request body too large");
+    const res = await fetch(
+      "https://disposable-email-api.bleachchyxo.workers.dev/v1/check",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+        signal: AbortSignal.timeout(5000)
       }
-      chunks.push(value);
-    }
+    );
+    if (!res.ok) return false; // fail open
+    const data = await res.json();
+    return data.disposable === true;
   } catch {
-    return fail(400, "Unable to read request body");
+    return false; // fail open
   }
+}</pre>
+
+    <h3>Python</h3>
+    <pre>import requests
+
+r = requests.post(
+    "https://disposable-email-api.bleachchyxo.workers.dev/v1/check",
+    json={"domain": "mailinator.com"},
+    timeout=5,
+)
+print(r.json()["disposable"])</pre>
+
+    <h3>Response</h3>
+    <pre>{ "disposable": true, "domain": "mailinator.com" }</pre>
+
+    <h3>Errors</h3>
+    <ul>
+      <li><code>400</code> missing or invalid input, or both fields sent</li>
+      <li><code>405</code> wrong method, use POST</li>
+      <li><code>413</code> request body over 4 KB</li>
+      <li><code>429</code> too many requests, retry later</li>
+    </ul>
+    <p class="hint">If a call fails, we suggest letting the signup through rather than blocking a real user.</p>
+  </section>
+
+  <section id="access">
+    <h2>Early access</h2>
+    <p class="lead">Hosted API keys and higher limits are coming. Leave your email and we’ll tell you when they’re ready.</p>
+    <form id="signup" class="stack" novalidate>
+      <label for="email">Email address</label>
+      <div class="row">
+        <input id="email" name="email" type="email" autocomplete="email" placeholder="you@company.com">
+        <button type="submit">Notify me</button>
+      </div>
+      <label for="volume">Expected checks per month (optional)</label>
+      <select id="volume" name="volume">
+        <option value="">Not sure yet</option>
+        <option>Under 1,000</option>
+        <option>1,000 to 10,000</option>
+        <option>10,000 to 100,000</option>
+        <option>Over 100,000</option>
+      </select>
+      <input type="text" name="_gotcha" tabindex="-1" autocomplete="off" aria-hidden="true" style="display:none">
+    </form>
+    <p id="signup-msg" class="msg" role="status" aria-live="polite"></p>
+    <p class="hint">We’ll only use your email, and your usage estimate if you add one, to tell you about this API. It’s stored with our form provider and we won’t sell it. To have it deleted, email <a href="mailto:YOUR-EMAIL-HERE">YOUR-EMAIL-HERE</a>.</p>
+  </section>
+</main>
+
+<script>
+const API_URL = "https://disposable-email-api.bleachchyxo.workers.dev/v1/check";
+
+const form = document.getElementById("form");
+const input = document.getElementById("value");
+const button = document.getElementById("go");
+const out = document.getElementById("out");
+
+function show(kind, title, detail) {
+  const heading = document.createElement("strong");
+  const body = document.createElement("span");
+  heading.textContent = title;
+  if (typeof detail === "string") body.textContent = detail;
+  else body.append(...detail);
+  out.replaceChildren(heading, body);
+  out.className = "result " + kind;
+  out.hidden = false;
+}
+
+function domainText(domain, rest) {
+  const code = document.createElement("code");
+  code.textContent = domain;
+  return [code, " " + rest];
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const value = input.value.trim();
+  if (!value) return show("note", "Nothing to check", "Enter an email address or a domain.");
+
+  button.disabled = true;
+  button.textContent = "Checking…";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
 
   try {
-    const buffer = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      buffer.set(chunk, offset);
-      offset += chunk.byteLength;
+    const res = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(value.includes("@") ? { email: value } : { domain: value }),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({}));
+
+    if (res.ok && typeof data.disposable === "boolean" && typeof data.domain === "string") {
+      if (data.disposable) {
+        show("flag", "Disposable", domainText(data.domain, "is on our list of disposable email domains."));
+      } else {
+        show("clear", "Not flagged", domainText(data.domain, "isn’t on our list of disposable email domains."));
+      }
+    } else if (res.ok) {
+      show("note", "Unexpected response", "The service returned an invalid response. Try again later.");
+    } else if (res.status === 400) {
+      show("note", "Invalid input", "That isn’t a valid email address or domain. Try something like name@example.com.");
+    } else if (res.status === 429) {
+      show("note", "Too many checks", "You’ve made a lot of requests. Wait a minute and try again.");
+    } else {
+      show("note", "Service error", "Something went wrong on our side. Try again in a moment.");
     }
-    return { body: JSON.parse(new TextDecoder().decode(buffer)) };
+  } catch (err) {
+    if (err.name === "AbortError") show("note", "Timed out", "The check took too long. Try again.");
+    else show("note", "Connection problem", "Couldn’t reach the service. Check your connection and try again.");
+  } finally {
+    clearTimeout(timer);
+    button.disabled = false;
+    button.textContent = "Check";
+  }
+});
+
+// Paste your form service URL here (for example https://formspree.io/f/yourid).
+const FORM_ENDPOINT = "";
+
+const signup = document.getElementById("signup");
+const signupMsg = document.getElementById("signup-msg");
+
+signup.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const say = (text, ok) => {
+    signupMsg.textContent = text;
+    signupMsg.className = "msg " + (ok ? "ok" : "bad");
+  };
+  const data = new FormData(signup);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(data.get("email")).trim()))
+    return say("Enter a valid email address.", false);
+  if (!FORM_ENDPOINT) return say("Signup isn’t connected yet.", false);
+
+  const submit = signup.querySelector("button");
+  submit.disabled = true;
+  try {
+    const res = await fetch(FORM_ENDPOINT, { method: "POST", headers: { Accept: "application/json" }, body: data });
+    if (!res.ok) throw new Error();
+    signup.reset();
+    say("Thanks. You’re on the list.", true);
   } catch {
-    return fail(400, "Invalid JSON body");
+    say("Couldn’t send that. Please try again.", false);
+  } finally {
+    submit.disabled = false;
   }
-}
-
-async function handleCheck(request: Request, env: Env): Promise<Response> {
-  const ip = request.headers.get("CF-Connecting-IP");
-  if (!ip) return json({ error: "Unable to identify client" }, 503);
-  console.log("RATE_LIMIT_KEY:", ip); // temporary: remove before launch
-
-  const { success } = await env.API_RATE_LIMITER.limit({ key: ip });
-  console.log("RATE_LIMIT_DECISION:", success ? "ALLOW" : "BLOCK"); // temporary
-  if (!success) return json({ error: "Too many requests. Please try again later." }, 429);
-
-  const parsed = await readJson(request);
-  if ("error" in parsed) return json({ error: parsed.error }, parsed.status);
-
-  const { body } = parsed;
-  if (typeof body !== "object" || body === null || Array.isArray(body))
-    return json({ error: "Request body must be a JSON object" }, 400);
-
-  const data = body as Record<string, unknown>;
-  const hasEmail = "email" in data;
-  const hasDomain = "domain" in data;
-  if (hasEmail === hasDomain)
-    return json({ error: "Provide exactly one of email or domain" }, 400);
-
-  const input = hasEmail ? data.email : data.domain;
-  if (typeof input !== "string")
-    return json({ error: "Email or domain must be a string" }, 400);
-
-  const result = checkDisposable(input, domains);
-  if (!result.valid) return json({ error: "Invalid email or domain" }, 400);
-
-  return json({ disposable: result.disposable, domain: result.domain });
-}
-
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const { pathname } = new URL(request.url);
-    const { method } = request;
-    const notAllowed = () => json({ error: "Method not allowed" }, 405);
-
-    if (method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
-    if (pathname === "/health") return method === "GET" ? json({ status: "ok" }) : notAllowed();
-    if (pathname === "/v1/check") return method === "POST" ? handleCheck(request, env) : notAllowed();
-
-    return json({ error: "Not found" }, 404);
-  }
-};
+});
+</script>
+</body>
+</html>
