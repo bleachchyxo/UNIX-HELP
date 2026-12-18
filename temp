@@ -1,161 +1,420 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Disposable email checker</title>
-<meta name="description" content="Paste an email address or domain to see whether it belongs to a disposable email service.">
-<style>
-:root {
-  --paper: #f3f5f7; --ink: #14202b; --muted: #5b6874; --rule: #cdd5dc; --field: #ffffff;
-  --action: #1f4e9c; --action-ink: #ffffff;
-  --flag: #b4400f; --flag-bg: #fbece3; --clear: #1b6b43; --clear-bg: #e4f3ea; --note-bg: #e8ecf0;
-  color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #10161c; --ink: #e8edf1; --muted: #93a0ab; --rule: #2b3640; --field: #17202a;
-    --action: #7aa5ee; --action-ink: #0c1626;
-    --flag: #f2a27a; --flag-bg: #2e1a10; --clear: #82cfa3; --clear-bg: #12261b; --note-bg: #1c252e;
-  }
-}
-* { box-sizing: border-box; }
-html, body { margin: 0; }
-body {
-  min-height: 100vh; padding: 3rem 1.25rem;
-  background: var(--paper); color: var(--ink);
-  font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
-main { max-width: 34rem; margin: 0 auto; }
-h1 { margin: 0 0 .5rem; font: 600 clamp(1.9rem, 6vw, 2.6rem)/1.1 ui-serif, Georgia, "Times New Roman", serif; letter-spacing: -.01em; }
-h2 { margin: 0 0 .75rem; font: 600 1.5rem/1.2 ui-serif, Georgia, "Times New Roman", serif; }
-.lead { margin: 0 0 2rem; color: var(--muted); }
-section .lead { margin-bottom: 1rem; }
-label { display: block; margin-bottom: .4rem; font-weight: 600; }
-.row { display: flex; gap: .5rem; }
-input {
-  flex: 1; min-width: 0; padding: .8rem .9rem;
-  border: 1px solid var(--rule); border-radius: 6px;
-  background: var(--field); color: var(--ink); font: inherit;
-}
-button, .btn {
-  display: inline-block; padding: .8rem 1.25rem; border: 0; border-radius: 6px;
-  background: var(--action); color: var(--action-ink);
-  font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
-}
-button:disabled { opacity: .6; cursor: progress; }
-input:focus-visible, button:focus-visible, a:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
-#out { margin-top: 1.5rem; }
-.result { padding: 1.1rem 1.25rem; border-radius: 6px; border-left: 5px solid; }
-.result strong { display: block; margin-bottom: .2rem; font: 600 1.5rem/1.2 ui-serif, Georgia, serif; }
-code { font: .9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
-pre { margin: 0 0 1.25rem; padding: .9rem 1rem; overflow-x: auto; border-radius: 6px; background: var(--note-bg); font: .85rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-.flag { background: var(--flag-bg); border-color: var(--flag); color: var(--flag); }
-.clear { background: var(--clear-bg); border-color: var(--clear); color: var(--clear); }
-.note { background: var(--note-bg); border-color: var(--muted); color: var(--ink); }
-.result span { color: var(--ink); }
-small, .hint { display: block; color: var(--muted); }
-small { margin-top: 2.5rem; }
-.hint { margin-top: .75rem; font-size: .9rem; }
-section { margin-top: 3.5rem; }
-@media (max-width: 30rem) { .row { flex-direction: column; } }
-</style>
-</head>
-<body>
-<main>
-  <h1>Disposable email checker</h1>
-  <p class="lead">Paste an email address or a domain to see if it comes from a throwaway email service.</p>
 
-  <form id="form" novalidate>
-    <label for="value">Email address or domain</label>
-    <div class="row">
-      <input id="value" name="value" type="text" inputmode="email" autocomplete="off"
-             autocapitalize="off" spellcheck="false" placeholder="name@example.com">
-      <button id="go" type="submit">Check</button>
-    </div>
-  </form>
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-  <div id="out" role="status" aria-live="polite" hidden></div>
+VERSION="1.0"
+LOG_FILE="/tmp/artix-install-$(date +%F-%H%M%S).log"
 
-  <small>Only the domain is used for the check. Results come from public blocklists and can occasionally be wrong. A clean result doesn’t prove an address exists.</small>
+exec > >(tee -a "$LOG_FILE") 2>&1
+trap 'status=$?; printf "\n[!] Failed at line %s (exit %s). Log: %s\n" "$LINENO" "$status" "$LOG_FILE" >&2; exit "$status"' ERR
 
-  <section>
-    <h2>Use it in your app</h2>
-    <p class="lead">The same check is available as a REST API on API.market, with a free plan to try it and pay-as-you-go pricing after that. Send exactly one of <code>email</code> or <code>domain</code> as JSON and you get this back:</p>
-    <pre>{ "disposable": true, "domain": "mailinator.com" }</pre>
-    <a class="btn" href="https://api.market/store/bleachchyxo/disposable-email-check">Get API access on API.market</a>
-    <p class="hint">The checker above is a rate-limited demo.</p>
-  </section>
-</main>
+# ---------- helpers ----------
 
-<script>
-const API_URL = "https://disposable-email-api.bleachchyxo.workers.dev/v1/public/check";
+step() { printf '\033[32m[+]\033[0m %s\n' "$*"; }
+warn() { printf '\033[33m[!]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
 
-const form = document.getElementById("form");
-const input = document.getElementById("value");
-const button = document.getElementById("go");
-const out = document.getElementById("out");
-
-function show(kind, title, detail) {
-  const heading = document.createElement("strong");
-  const body = document.createElement("span");
-  heading.textContent = title;
-  if (typeof detail === "string") body.textContent = detail;
-  else body.append(...detail);
-  out.replaceChildren(heading, body);
-  out.className = "result " + kind;
-  out.hidden = false;
+prompt() {
+    local answer
+    read -r -p "$1 [$2]: " answer
+    printf '%s' "${answer:-$2}"
 }
 
-function domainText(domain, rest) {
-  const code = document.createElement("code");
-  code.textContent = domain;
-  return [code, " " + rest];
+confirm() {
+    local answer
+    read -r -p "$1 [y/N]: " answer
+    [[ ${answer,,} == y* ]] || die "Installation aborted."
 }
 
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const value = input.value.trim();
-  if (!value) return show("note", "Nothing to check", "Enter an email address or a domain.");
+require_match() {
+    [[ $2 =~ $1 ]] || die "Invalid $3: $2"
+}
 
-  button.disabled = true;
-  button.textContent = "Checking…";
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
+read_password() {
+    local -n target=$1
+    local confirmation
 
-  try {
-    const res = await fetch(API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(value.includes("@") ? { email: value } : { domain: value }),
-      signal: controller.signal
-    });
-    const data = await res.json().catch(() => ({}));
+    while true; do
+        read -r -s -p "$2: " target; echo
+        read -r -s -p "Confirm $2: " confirmation; echo
 
-    if (res.ok && typeof data.disposable === "boolean" && typeof data.domain === "string") {
-      if (data.disposable) {
-        show("flag", "Disposable", domainText(data.domain, "is on our list of disposable email domains."));
-      } else {
-        show("clear", "Not flagged", domainText(data.domain, "isn’t on our list of disposable email domains."));
-      }
-    } else if (res.ok) {
-      show("note", "Unexpected response", "The service returned an invalid response. Try again later.");
-    } else if (res.status === 400) {
-      show("note", "Invalid input", "That isn’t a valid email address or domain. Try something like name@example.com.");
-    } else if (res.status === 429) {
-      show("note", "Too many checks", "You’ve made a lot of requests. Wait a minute and try again.");
-    } else {
-      show("note", "Service error", "Something went wrong on our side. Try again in a moment.");
+        [[ -n $target && $target == "$confirmation" ]] && return
+        warn "Empty or mismatched password. Try again."
+    done
+}
+
+match_entry() {
+    local directory=$1 label=$2 default=$3 typed
+
+    typed=$(prompt "$label" "$default")
+
+    find "$directory" -mindepth 1 -maxdepth 1 \
+        -iname "$typed" -printf '%f\n' -quit |
+        grep . || die "Invalid $label: $typed"
+}
+
+# ---------- hardware ----------
+
+detect_firmware() {
+    [[ -d /sys/firmware/efi ]] && FIRMWARE="UEFI" || FIRMWARE="BIOS"
+}
+
+select_disk() {
+    local live_source live_disk disk choice
+    local -a disks=()
+
+    live_source=$(findmnt -nro SOURCE /run/artix/bootmnt 2>/dev/null || true)
+
+    if [[ -b $live_source ]]; then
+        live_disk=$(lsblk -ndo PKNAME "$live_source" 2>/dev/null || true)
+        [[ -n $live_disk ]] && live_disk="/dev/$live_disk" || live_disk="$live_source"
+    fi
+
+    mapfile -t disks < <(
+        lsblk -dpno NAME,TYPE |
+        awk '$2 == "disk" {print $1}'
+    )
+
+    for i in "${!disks[@]}"; do
+        [[ ${disks[$i]} == "${live_disk:-}" ]] && unset 'disks[i]'
+    done
+
+    disks=("${disks[@]}")
+    ((${#disks[@]})) || die "No installation disks detected."
+
+    echo "Available disks:"
+    for disk in "${disks[@]}"; do
+        lsblk -dno NAME,SIZE,MODEL "$disk"
+    done
+
+    choice=$(prompt "Choose disk (device name)" "${disks[0]##*/}")
+
+    for disk in "${disks[@]}"; do
+        if [[ ${disk##*/} == "$choice" ]]; then
+            DISK=$disk
+            return
+        fi
+    done
+
+    die "Invalid disk: $choice"
+}
+
+select_timezone() {
+    local root="/usr/share/zoneinfo"
+    local region path default choice
+    local -a regions entries
+
+    mapfile -t regions < <(
+        find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+    )
+
+    printf 'Available regions:\n%s\n' "${regions[*]}"
+    region=$(match_entry "$root" "Region" "America")
+
+    [[ -d $root/$region ]] || die "Invalid region."
+
+    path="$root/$region"
+
+    while [[ -d $path ]]; do
+        mapfile -t entries < <(
+            find "$path" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort
+        )
+
+        ((${#entries[@]})) || die "No timezones found in $path."
+
+        printf '\nAvailable timezones:\n%s\n' "${entries[*]}"
+
+        default=$(find "$path" -mindepth 1 -maxdepth 1 -type f \
+            -printf '%f\n' | shuf -n1)
+
+        [[ -n $default ]] || default=${entries[0]}
+
+        choice=$(match_entry "$path" "Timezone" "$default")
+        path="$path/$choice"
+    done
+
+    [[ -f $path ]] || die "Invalid timezone."
+
+    TIMEZONE=${path#"$root/"}
+}
+
+# ---------- partitioning ----------
+
+prepare_disk() {
+    local disk_gb boot_size root_size prefix=""
+    local partition parttype
+
+    disk_gb=$(( $(blockdev --getsize64 "$DISK") >> 30 ))
+
+    if ((disk_gb < 20)); then
+        boot_size=512M root_size=4G
+    elif ((disk_gb < 40)); then
+        boot_size=1G root_size=8G
+    elif ((disk_gb < 100)); then
+        boot_size=1G root_size=20G
+    else
+        boot_size=1G root_size=30G
+    fi
+
+    step "Unmounting existing filesystems"
+
+    umount -R /mnt 2>/dev/null || true
+
+    while read -r partition; do
+        while read -r target; do
+            umount "$target" || die "Cannot unmount $target."
+        done < <(findmnt -rn -S "$partition" -o TARGET)
+    done < <(lsblk -nrpo NAME "$DISK")
+
+    while read -r partition; do
+        [[ $partition == "$DISK" ]] || continue
+    done < <(swapon --noheadings --raw --output NAME)
+
+    step "Wiping old partition signatures"
+
+    wipefs -af "$DISK" >/dev/null
+
+    step "Creating partition table"
+
+    if [[ $FIRMWARE == UEFI ]]; then
+        sfdisk --wipe always --wipe-partitions always "$DISK" <<EOF
+label: gpt
+,${boot_size},U
+,${root_size},L
+,,L
+EOF
+    else
+        sfdisk --wipe always --wipe-partitions always "$DISK" <<EOF
+label: dos
+,${boot_size},83,*
+,${root_size},83
+,,83
+EOF
+    fi
+
+    sfdisk --verify "$DISK"
+    partprobe "$DISK"
+    udevadm settle
+
+    [[ $DISK == *[0-9] ]] && prefix=p
+
+    BOOT_PARTITION="${DISK}${prefix}1"
+    ROOT_PARTITION="${DISK}${prefix}2"
+    HOME_PARTITION="${DISK}${prefix}3"
+
+    for _ in {1..50}; do
+        [[ -b $BOOT_PARTITION && -b $ROOT_PARTITION && -b $HOME_PARTITION ]] && break
+        sleep 0.1
+    done
+
+    for partition in "$BOOT_PARTITION" "$ROOT_PARTITION" "$HOME_PARTITION"; do
+        [[ -b $partition ]] || die "Partition not detected: $partition"
+    done
+
+    if [[ $FIRMWARE == UEFI ]]; then
+        parttype=$(lsblk -no PARTTYPE "$BOOT_PARTITION" | tr '[:upper:]' '[:lower:]')
+        [[ $parttype == c12a7328-f81f-11d2-ba4b-00a0c93ec93b ]] ||
+            die "Invalid EFI System Partition type."
+        mkfs.fat -F32 -n ARTIXBOOT "$BOOT_PARTITION"
+    else
+        mkfs.ext4 -qF "$BOOT_PARTITION"
+    fi
+
+    mkfs.ext4 -qF "$ROOT_PARTITION"
+    mkfs.ext4 -qF "$HOME_PARTITION"
+
+    mkdir -p /mnt
+    mount "$ROOT_PARTITION" /mnt
+    mkdir -p /mnt/boot /mnt/home
+    mount "$BOOT_PARTITION" /mnt/boot
+    mount "$HOME_PARTITION" /mnt/home
+}
+
+# ---------- base system ----------
+
+install_base_packages() {
+    local -a packages=(
+        base base-devel
+        runit elogind-runit dbus-runit
+        linux linux-firmware
+        neovim sudo git
+        networkmanager networkmanager-runit
+        grub
+    )
+
+    case $(awk -F: '/vendor_id/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' /proc/cpuinfo) in
+        GenuineIntel) packages+=(intel-ucode) ;;
+        AuthenticAMD) packages+=(amd-ucode) ;;
+    esac
+
+    [[ $FIRMWARE == UEFI ]] && packages+=(efibootmgr)
+
+    step "Installing base packages"
+    basestrap /mnt "${packages[@]}"
+
+    fstabgen -U /mnt > /mnt/etc/fstab
+}
+
+# ---------- system configuration ----------
+
+configure_system() {
+    artix-chroot /mnt /bin/bash -s -- \
+        "$FIRMWARE" "$TIMEZONE" "$NEW_HOSTNAME" "$NEW_USERNAME" "$DISK" <<'CHROOT'
+set -euo pipefail
+
+firmware=$1
+timezone=$2
+hostname=$3
+username=$4
+disk=$5
+
+ln -sf "/usr/share/zoneinfo/$timezone" /etc/localtime
+hwclock --systohc || echo "Warning: hardware clock could not be set."
+
+sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+grep -qx 'en_US.UTF-8 UTF-8' /etc/locale.gen ||
+    echo 'en_US.UTF-8 UTF-8' >> /etc/locale.gen
+
+locale-gen
+echo 'LANG=en_US.UTF-8' > /etc/locale.conf
+
+echo "$hostname" > /etc/hostname
+
+cat > /etc/hosts <<HOSTS
+127.0.0.1 localhost
+::1 localhost
+127.0.1.1 $hostname.localdomain $hostname
+HOSTS
+
+useradd -m -G wheel "$username"
+
+sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
+grep -q '^%wheel ALL=(ALL:ALL) ALL$' /etc/sudoers ||
+    echo '%wheel ALL=(ALL:ALL) ALL' >> /etc/sudoers
+
+visudo -cf /etc/sudoers
+
+for service in dbus elogind NetworkManager; do
+    [[ -d /etc/runit/sv/$service ]] || {
+        echo "Missing runit service: $service"
+        exit 1
     }
-  } catch (err) {
-    if (err.name === "AbortError") show("note", "Timed out", "The check took too long. Try again.");
-    else show("note", "Connection problem", "Couldn’t reach the service. Check your connection and try again.");
-  } finally {
-    clearTimeout(timer);
-    button.disabled = false;
-    button.textContent = "Check";
-  }
-});
-</script>
-</body>
-</html>
+    ln -sfn "/etc/runit/sv/$service" "/etc/runit/runsvdir/default/$service"
+done
+
+if [[ $firmware == UEFI ]]; then
+    grub-install \
+        --target=x86_64-efi \
+        --efi-directory=/boot \
+        --bootloader-id=GRUB \
+        --removable --no-nvram
+
+    if ! grub-install \
+        --target=x86_64-efi \
+        --efi-directory=/boot \
+        --bootloader-id=GRUB; then
+        echo "Warning: UEFI NVRAM registration failed."
+        echo "The removable-media fallback loader is installed."
+    fi
+else
+    grub-install --target=i386-pc --recheck "$disk"
+fi
+
+grub-mkconfig -o /boot/grub/grub.cfg
+CHROOT
+
+    printf 'root:%s\n%s:%s\n' \
+        "$ROOT_PASSWORD" "$NEW_USERNAME" "$USER_PASSWORD" |
+        artix-chroot /mnt chpasswd
+
+    unset ROOT_PASSWORD USER_PASSWORD
+}
+
+# ---------- verification ----------
+
+verify_installation() {
+    local root_uuid boot_source
+
+    step "Verifying installation"
+
+    [[ -s /mnt/boot/vmlinuz-linux ]] ||
+        die "Kernel missing."
+
+    [[ -s /mnt/boot/initramfs-linux.img ]] ||
+        die "Initramfs missing."
+
+    [[ -s /mnt/boot/grub/grub.cfg ]] ||
+        die "GRUB configuration missing."
+
+    grep -q 'menuentry ' /mnt/boot/grub/grub.cfg ||
+        die "No GRUB boot entries found."
+
+    [[ -s /mnt/etc/fstab ]] ||
+        die "fstab missing."
+
+    root_uuid=$(blkid -s UUID -o value "$ROOT_PARTITION")
+
+    grep -Fq "UUID=$root_uuid" /mnt/etc/fstab ||
+        die "Root filesystem missing from fstab."
+
+    boot_source=$(findmnt -nro SOURCE /mnt/boot)
+
+    [[ $(readlink -f "$boot_source") == $(readlink -f "$BOOT_PARTITION") ]] ||
+        die "Incorrect boot partition mount."
+
+    if [[ $FIRMWARE == UEFI ]]; then
+        [[ -s /mnt/boot/EFI/BOOT/BOOTX64.EFI ]] ||
+            die "UEFI fallback bootloader missing."
+    fi
+
+    step "All installation checks passed."
+}
+
+# ---------- main ----------
+
+main() {
+    [[ $EUID -eq 0 ]] || die "Run this installer as root."
+
+    detect_firmware
+
+    echo
+    echo "       ARTIX LINUX INSTALLER v$VERSION"
+    echo "       Firmware: $FIRMWARE"
+    echo "       Log: $LOG_FILE"
+    echo
+
+    step "Selecting installation disk"
+    select_disk
+
+    lsblk "$DISK"
+    confirm "ALL DATA ON $DISK WILL BE ERASED. Continue?"
+
+    step "Selecting timezone"
+    select_timezone
+
+    step "Configuring hostname and user"
+    NEW_HOSTNAME=$(prompt "Hostname" "artix")
+    NEW_USERNAME=$(prompt "Username" "user")
+
+    require_match '^[A-Za-z0-9][A-Za-z0-9-]{0,62}$' "$NEW_HOSTNAME" hostname
+    require_match '^[a-z_][a-z0-9_-]{0,31}$' "$NEW_USERNAME" username
+
+    step "Setting passwords"
+    read_password ROOT_PASSWORD "Root password"
+    read_password USER_PASSWORD "Password for $NEW_USERNAME"
+
+    prepare_disk
+    install_base_packages
+    configure_system
+    verify_installation
+
+    step "Unmounting installation"
+    umount -R /mnt
+
+    echo
+    step "ArtixLinux installation completed successfully."
+    echo "Remove installation media and reboot."
+    echo "Installation log: $LOG_FILE"
+}
+
+main "$@"
