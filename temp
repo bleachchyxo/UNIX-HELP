@@ -1,60 +1,298 @@
-I compared this against the fixes we discussed. **This is still essentially your original v1.1** — the unmount handling and `partprobe` haven't been changed.
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-There are four things I'd fix before running it.
+VERSION="1.3"
+LOG_FILE="/tmp/artix-install-$(date +%F-%H%M%S).log"
 
-### **1. Disk cleanup can silently fail**
+exec > >(tee -a "$LOG_FILE") 2>&1
+trap 'status=$?; printf "\n[!] Failed at line %s (exit %s). Log: %s\n" "$LINENO" "$status" "$LOG_FILE" >&2; exit "$status"' ERR
 
-This is the biggest safety issue:
+# ---------- helpers ----------
 
-```
-lsblk -nrpo NAME "$DISK" | xargs -rn1 umount 2>/dev/null || true
-```
+step() { printf '\033[32m[+]\033[0m %s\n' "$*"; }
+die()  { printf '\033[31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
 
-It ignores failures, so the installer can wipe a disk even if one of its partitions is still mounted.
+prompt() {                      # prompt <label> <default>
+    local answer
+    read -r -p "$1 [$2]: " answer
+    printf '%s' "${answer:-$2}"
+}
 
-Use a dedicated cleanup function that unmounts child partitions first and verifies they are no longer mounted.
+confirm() {
+    local answer
+    read -r -p "$1 [y/N]: " answer
+    [[ ${answer,,} == y* ]] || die "Installation aborted."
+}
 
-### **2. Live USB detection can fail open**
+require_match() {               # require_match <regex> <value> <label>
+    [[ $2 =~ $1 ]] || die "Invalid $3: $2"
+}
 
-If `/run/artix/bootmnt` doesn't exist, `live_source` becomes empty. Your disk selector then lists every disk, potentially including the USB you're booted from.
+read_password() {               # read_password <variable_name> <label>
+    local -n password=$1
+    local confirmation
+    while true; do
+        read -r -s -p "$2: " password; echo
+        read -r -s -p "Confirm $2: " confirmation; echo
+        [[ -n $password && $password == "$confirmation" ]] && return
+        echo "Empty or mismatched password. Try again." >&2
+    done
+}
 
-I would make the installer refuse to proceed when it cannot identify the live medium, rather than silently showing every disk.
+list_entries() {                # list_entries <dir> [find-filter...]
+    find "$1" -mindepth 1 -maxdepth 1 "${@:2}" -printf '%f\n' | sort
+}
 
-### **3. Timezone selection has a usability bug**
+match_entry() {                 # case-insensitive exact match, no globbing
+    local directory=$1 label=$2 typed entry
+    typed=$(prompt "$label" "$3")
+    while read -r entry; do
+        [[ ${entry,,} == "${typed,,}" ]] && { printf '%s' "$entry"; return; }
+    done < <(list_entries "$directory")
+    die "Invalid $label: $typed"
+}
 
-At the initial region selection, `list_entries` includes files as well as directories. That means entries such as `zone.tab` can appear as selectable regions.
+# ---------- hardware ----------
 
-Also, timezone aliases can be symlinks, which your `-type f` default search misses.
+detect_firmware() {
+    [[ -d /sys/firmware/efi ]] && FIRMWARE=UEFI || FIRMWARE=BIOS
+}
 
-The selector should distinguish directories from timezone files and symlinks.
+select_disk() {
+    local live_source live_chain choice
+    local -a disks
 
-### **4. Replace&#x20;**`partprobe`
+    live_source=$(findmnt -nro SOURCE /run/artix/bootmnt 2>/dev/null || true)
+    [[ -b $live_source ]] || die "Cannot identify the live medium. Refusing to list disks."
+    live_chain=$(lsblk -nsrpo NAME "$live_source" 2>/dev/null || true)   # boot device + all parents
 
-Use:
+    mapfile -t disks < <(
+        awk 'NR == FNR {live[$1]; next} $2 == "disk" && !($1 in live) {print $1}' \
+            <(printf '%s\n' "$live_chain") <(lsblk -dpno NAME,TYPE)
+    )
+    ((${#disks[@]})) || die "No installation disks detected."
 
-```
-blockdev --rereadpt "$DISK"
-udevadm settle
-```
+    echo "Available disks:"
+    lsblk -dno NAME,SIZE,MODEL "${disks[@]}"
 
-This avoids relying on `parted` being installed in the live environment.
+    choice=$(prompt "Choose disk (device name)" "${disks[0]##*/}")
+    printf '%s\n' "${disks[@]}" | grep -qx "/dev/$choice" || die "Invalid disk: $choice"
+    DISK=/dev/$choice
+}
 
-### **My verdict**
+select_timezone() {
+    local root=/usr/share/zoneinfo path=$root label=Region default=America choice
 
-| Component              | Status                |
-| ---------------------- | --------------------- |
-| Bash structure         | Good                  |
-| Naming and readability | Good                  |
-| BIOS partition layout  | Good                  |
-| UEFI partition layout  | Good                  |
-| Package selection      | Good starting point   |
-| Password handling      | Good                  |
-| GRUB fallback          | Good approach         |
-| Disk cleanup           | Needs fixing          |
-| Live USB detection     | Needs fixing          |
-| Timezone selector      | Needs fixing          |
-| Boot verification      | Basic, not conclusive |
+    while [[ -d $path ]]; do
+        printf '\nAvailable entries:\n%s\n' "$(list_entries "$path" | xargs)"
+        choice=$(match_entry "$path" "$label" "$default")
+        path+=/$choice
+        label=Timezone
+        default=$(list_entries "$path" \( -type f -o -type l \) | shuf -n1)
+        default=${default:-$(list_entries "$path" | sed -n 1p)}
+    done
 
-**I would keep your v1.1 structure rather than rewrite everything.** The installer is already reasonably compact. Adding more complexity isn't the goal; preventing destructive mistakes and making installations repeatable is.
+    [[ -f $path && $(head -c4 "$path") == TZif ]] || die "Not a timezone file: $path"
+    TIMEZONE=${path#"$root/"}
+}
 
-One important distinction: the GRUB fallback mechanism improves UEFI boot compatibility, but we still haven't established the actual cause of your original reinstall/boot issue. Repeated BIOS and UEFI VM tests are necessary before calling that fixed.
+# ---------- partitioning ----------
+
+release_disk() {
+    local partition
+
+    umount -R /mnt 2>/dev/null || true
+    for partition in $(lsblk -nrpo NAME "$DISK"); do
+        swapoff "$partition" 2>/dev/null || true
+        umount "$partition" 2>/dev/null || true
+    done
+
+    # MOUNTPOINTS also lists [SWAP], so this covers mounts and swap.
+    ! lsblk -nro MOUNTPOINTS "$DISK" | grep -q . ||
+        die "$DISK still has mounted partitions or active swap."
+}
+
+partition_and_mount() {
+    local disk_gb boot_size=1G root_size=30G
+    local table_type=dos boot_type="83,*" linux_type=83 partition_prefix="" partition
+
+    disk_gb=$(( $(blockdev --getsize64 "$DISK") >> 30 ))
+    if   ((disk_gb < 20));  then boot_size=512M root_size=4G
+    elif ((disk_gb < 40));  then root_size=8G
+    elif ((disk_gb < 100)); then root_size=20G
+    fi
+
+    [[ $FIRMWARE == UEFI ]] && table_type=gpt boot_type=U linux_type=L
+    [[ $DISK == *[0-9] ]] && partition_prefix=p
+
+    step "Releasing $DISK"
+    release_disk
+    wipefs -af "$DISK" >/dev/null
+
+    step "Partitioning ($table_type)"
+    sfdisk --wipe always --wipe-partitions always "$DISK" <<EOF
+label: $table_type
+,$boot_size,$boot_type
+,$root_size,$linux_type
+,,$linux_type
+EOF
+    udevadm settle
+
+    BOOT_PARTITION=${DISK}${partition_prefix}1
+    ROOT_PARTITION=${DISK}${partition_prefix}2
+    HOME_PARTITION=${DISK}${partition_prefix}3
+
+    for partition in "$BOOT_PARTITION" "$ROOT_PARTITION" "$HOME_PARTITION"; do
+        for _ in {1..50}; do [[ -b $partition ]] && break; sleep 0.1; done
+        [[ -b $partition ]] || die "Partition not detected: $partition"
+    done
+
+    if [[ $FIRMWARE == UEFI ]]; then
+        mkfs.fat -F32 -n ARTIXBOOT "$BOOT_PARTITION"
+    else
+        mkfs.ext4 -qF "$BOOT_PARTITION"
+    fi
+    mkfs.ext4 -qF "$ROOT_PARTITION"
+    mkfs.ext4 -qF "$HOME_PARTITION"
+
+    mount "$ROOT_PARTITION" /mnt
+    mkdir -p /mnt/boot /mnt/home
+    mount "$BOOT_PARTITION" /mnt/boot
+    mount "$HOME_PARTITION" /mnt/home
+}
+
+# ---------- base system ----------
+
+install_base_system() {
+    local -a packages=(
+        base base-devel runit elogind-runit dbus-runit
+        linux linux-firmware neovim sudo git
+        networkmanager networkmanager-runit grub
+    )
+
+    case $(grep -m1 -o 'GenuineIntel\|AuthenticAMD' /proc/cpuinfo || true) in
+        GenuineIntel) packages+=(intel-ucode) ;;
+        AuthenticAMD) packages+=(amd-ucode) ;;
+    esac
+    [[ $FIRMWARE == UEFI ]] && packages+=(efibootmgr)
+
+    step "Installing base packages"
+    basestrap /mnt "${packages[@]}"
+    fstabgen -U /mnt > /mnt/etc/fstab
+}
+
+configure_system() {
+    step "Configuring system"
+    artix-chroot /mnt /bin/bash -s -- \
+        "$FIRMWARE" "$TIMEZONE" "$NEW_HOSTNAME" "$NEW_USERNAME" "$DISK" <<'CHROOT'
+set -euo pipefail
+firmware=$1 timezone=$2 hostname=$3 username=$4 disk=$5
+
+ln -sf "/usr/share/zoneinfo/$timezone" /etc/localtime
+hwclock --systohc || echo "Warning: hardware clock could not be set."
+
+echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen
+locale-gen
+echo 'LANG=en_US.UTF-8' > /etc/locale.conf
+
+echo "$hostname" > /etc/hostname
+cat > /etc/hosts <<HOSTS
+127.0.0.1 localhost
+::1 localhost
+127.0.1.1 $hostname.localdomain $hostname
+HOSTS
+
+useradd -m -G wheel "$username"
+echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
+chmod 440 /etc/sudoers.d/10-wheel
+visudo -c
+
+for service in dbus elogind NetworkManager; do
+    [[ -d /etc/runit/sv/$service ]] || { echo "Missing runit service: $service"; exit 1; }
+    ln -sfn "/etc/runit/sv/$service" "/etc/runit/runsvdir/default/$service"
+done
+
+if [[ $firmware == UEFI ]]; then
+    efi_args=(--target=x86_64-efi --efi-directory=/boot --bootloader-id=GRUB)
+    grub-install "${efi_args[@]}" --removable --no-nvram
+    grub-install "${efi_args[@]}" ||
+        echo "Warning: NVRAM registration failed; removable fallback loader is installed."
+else
+    grub-install --target=i386-pc --recheck "$disk"
+fi
+grub-mkconfig -o /boot/grub/grub.cfg
+CHROOT
+
+    printf 'root:%s\n%s:%s\n' "$ROOT_PASSWORD" "$NEW_USERNAME" "$USER_PASSWORD" |
+        artix-chroot /mnt chpasswd
+    unset ROOT_PASSWORD USER_PASSWORD
+}
+
+# ---------- verification ----------
+
+verify_install() {
+    local file root_uuid
+
+    step "Verifying installation"
+
+    for file in vmlinuz-linux initramfs-linux.img grub/grub.cfg; do
+        [[ -s /mnt/boot/$file ]] || die "Missing /boot/$file"
+    done
+    grep -q 'menuentry ' /mnt/boot/grub/grub.cfg || die "No GRUB boot entries found."
+    [[ -s /mnt/etc/fstab ]] || die "fstab missing."
+
+    root_uuid=$(blkid -s UUID -o value "$ROOT_PARTITION")
+    grep -Fq "UUID=$root_uuid" /mnt/etc/fstab || die "Root filesystem missing from fstab."
+    grep -Fq "$root_uuid" /mnt/boot/grub/grub.cfg || die "grub.cfg does not reference the root UUID."
+
+    [[ $(readlink -f "$(findmnt -nro SOURCE /mnt/boot)") == "$(readlink -f "$BOOT_PARTITION")" ]] ||
+        die "Incorrect boot partition mount."
+
+    if [[ $FIRMWARE == UEFI ]]; then
+        [[ -s /mnt/boot/EFI/BOOT/BOOTX64.EFI ]] || die "UEFI fallback bootloader missing."
+    fi
+
+    step "All installation checks passed."
+}
+
+# ---------- main ----------
+
+main() {
+    [[ $EUID -eq 0 ]] || die "Run this installer as root."
+    detect_firmware
+
+    printf '\n       ARTIX LINUX INSTALLER v%s\n       Firmware: %s\n       Log: %s\n\n' \
+        "$VERSION" "$FIRMWARE" "$LOG_FILE"
+
+    step "Selecting installation disk"
+    select_disk
+    lsblk "$DISK"
+    confirm "ALL DATA ON $DISK WILL BE ERASED. Continue?"
+
+    step "Selecting timezone"
+    select_timezone
+
+    step "Configuring hostname and user"
+    NEW_HOSTNAME=$(prompt "Hostname" "artix")
+    NEW_USERNAME=$(prompt "Username" "user")
+    require_match '^[A-Za-z0-9][A-Za-z0-9-]{0,62}$' "$NEW_HOSTNAME" hostname
+    require_match '^[a-z_][a-z0-9_-]{0,31}$' "$NEW_USERNAME" username
+
+    step "Setting passwords"
+    read_password ROOT_PASSWORD "Root password"
+    read_password USER_PASSWORD "Password for $NEW_USERNAME"
+
+    partition_and_mount
+    install_base_system
+    configure_system
+    verify_install
+
+    step "Unmounting installation"
+    umount -R /mnt
+
+    echo
+    step "Artix Linux installation completed successfully."
+    echo "Remove installation media and reboot. Log: $LOG_FILE"
+}
+
+main "$@"
